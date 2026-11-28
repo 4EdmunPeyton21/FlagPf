@@ -1,0 +1,28 @@
+{
+  "name": "flag-lens",
+  "displayName": "Flag Lens",
+  "description": "Live Flagsmith flag values inline in your code, straight from your self-hosted instance.",
+  "version": "0.0.1",
+  "publisher": "toggle-wars",
+  "license": "MIT",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:python"
+  ],
+  "contributes": {
+    "commands": [{ "command": "flagLens.refresh", "title": "Flag Lens: Refresh flags" }],
+    "configuration": {
+      "title": "Flag Lens",
+      "properties": {
+        "flagLens.url": { "type": "string", "default": "http://localhost:8000", "description": "Base URL of your Flagsmith instance." },
+        "flagLens.token": { "type": "string", "default": "", "description": "Flagsmith API token (Account settings > Keys)." },
+        "flagLens.projectId": { "type": "number", "default": 0, "description": "Flagsmith project ID." }
+      }
+    }
+  }
+}
