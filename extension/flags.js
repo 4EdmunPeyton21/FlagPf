@@ -7,14 +7,27 @@ function findFlags(text) {
   return [...text.matchAll(CALL)].map((m) => ({ name: m[1], index: m.index }));
 }
 
+// A bare value is a user token ("Token x"); organisation API keys are passed as "Api-Key x".
+function authHeader(token) {
+  return /^(Token|Api-Key) /.test(token) ? token : `Token ${token}`;
+}
+
+async function getJson(url, headers) {
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(`${new URL(url).pathname} -> HTTP ${res.status}`);
+  return res.json();
+}
+
+// -> [{ id, name }] the token can see; used by the Connect command.
+async function listProjects({ url, token }) {
+  const list = await getJson(`${url}/api/v1/projects/`, { Authorization: authHeader(token) });
+  return (list.results ?? list).map((p) => ({ id: p.id, name: p.name }));
+}
+
 // -> { envs: ["Development", ...], byFlag: { flag_name: [{ env, enabled, value }, ...] } }
 async function fetchFlags({ url, token, projectId }) {
-  const get = async (path, headers) => {
-    const res = await fetch(url + path, { headers });
-    if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
-    return res.json();
-  };
-  const list = await get(`/api/v1/environments/?project=${projectId}`, { Authorization: `Token ${token}` });
+  const get = (path, headers) => getJson(url + path, headers);
+  const list = await get(`/api/v1/environments/?project=${projectId}`, { Authorization: authHeader(token) });
   const envs = list.results ?? list;
   const byFlag = {};
   await Promise.all(envs.map(async (env, i) => {
@@ -29,7 +42,7 @@ async function fetchFlags({ url, token, projectId }) {
 
 // Flip one flag in one environment through the admin API. Returns the new enabled state.
 async function toggleFlag({ url, token }, state) {
-  const headers = { Authorization: `Token ${token}`, "Content-Type": "application/json" };
+  const headers = { Authorization: authHeader(token), "Content-Type": "application/json" };
   const base = `${url}/api/v1/environments/${state.apiKey}/featurestates/`;
   const res = await fetch(`${base}?feature=${state.featureId}`, { headers });
   if (!res.ok) throw new Error(`featurestates -> HTTP ${res.status}`);
@@ -45,4 +58,21 @@ function summary(states) {
     .join("  ·  ");
 }
 
-module.exports = { findFlags, fetchFlags, toggleFlag, summary };
+// Staging should match Production before a release; anything else is drift worth a warning.
+function drift(states) {
+  const staging = states.find((s) => /stag/i.test(s.env));
+  const prod = states.find((s) => /prod/i.test(s.env));
+  return Boolean(staging && prod && (staging.enabled !== prod.enabled || staging.value !== prod.value));
+}
+
+// Flags that exist in Flagsmith but nothing in the code reads: candidates for cleanup.
+function staleFlags(byFlag, usedNames) {
+  const used = new Set(usedNames);
+  return Object.keys(byFlag).filter((n) => !used.has(n)).sort();
+}
+
+function dashboardUrl({ url, projectId }, state) {
+  return `${url}/project/${projectId}/environment/${state.apiKey}/features?feature=${state.featureId}`;
+}
+
+module.exports = { findFlags, listProjects, fetchFlags, toggleFlag, summary, drift, staleFlags, dashboardUrl, authHeader };
