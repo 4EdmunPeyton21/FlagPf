@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-const { findFlags, fetchFlags, toggleFlag, summary } = createRequire(import.meta.url)("./flags.js");
+const { findFlags, fetchFlags, toggleFlag, summary, drift, staleFlags, dashboardUrl } = createRequire(import.meta.url)("./flags.js");
 
 const names = findFlags(`
   flagsmith.hasFeature("a"); flags.isFeatureEnabled('b'); flags.getFeatureValue("c-d");
@@ -20,6 +20,14 @@ const data = await fetchFlags(cfg);
 assert.deepEqual(data.envs, ["Development", "Staging", "Production"]);
 assert.deepEqual(data.byFlag.new_checkout.map((x) => x.enabled), [true, true, false]);
 assert.equal(data.byFlag.pricing_variant[2].value, "annual");
+
+// Drift = Staging and Production disagree; stale = in Flagsmith but not in code.
+assert.equal(drift(data.byFlag.new_checkout), true);
+assert.equal(drift(data.byFlag.dark_mode), false);
+assert.equal(drift(data.byFlag.pricing_variant), false);
+assert.deepEqual(staleFlags(data.byFlag, demo), ["legacy_banner"]);
+const link = dashboardUrl(cfg, data.byFlag.dark_mode[2]);
+assert.equal((await fetch(link)).status, 200, `dashboard link should load: ${link}`);
 
 // Toggle round-trip: flip beta_search in Staging, read it back, flip it back.
 const staging = data.byFlag.beta_search[1];

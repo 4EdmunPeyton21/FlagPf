@@ -45,4 +45,21 @@ function summary(states) {
     .join("  ·  ");
 }
 
-module.exports = { findFlags, fetchFlags, toggleFlag, summary };
+// Staging should match Production before a release; anything else is drift worth a warning.
+function drift(states) {
+  const staging = states.find((s) => /stag/i.test(s.env));
+  const prod = states.find((s) => /prod/i.test(s.env));
+  return Boolean(staging && prod && (staging.enabled !== prod.enabled || staging.value !== prod.value));
+}
+
+// Flags that exist in Flagsmith but nothing in the code reads: candidates for cleanup.
+function staleFlags(byFlag, usedNames) {
+  const used = new Set(usedNames);
+  return Object.keys(byFlag).filter((n) => !used.has(n)).sort();
+}
+
+function dashboardUrl({ url, projectId }, state) {
+  return `${url}/project/${projectId}/environment/${state.apiKey}/features?feature=${state.featureId}`;
+}
+
+module.exports = { findFlags, fetchFlags, toggleFlag, summary, drift, staleFlags, dashboardUrl };
