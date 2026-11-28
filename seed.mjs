@@ -1,5 +1,7 @@
 // Seeds the local self-hosted Flagsmith with a demo project. Run: node seed.mjs
 // Needs: docker compose up -d. Creates the local test user on first run.
+import { mkdirSync, writeFileSync } from "node:fs";
+
 const URL = process.env.FLAGSMITH_URL ?? "http://localhost:8000";
 const EMAIL = process.env.ADMIN_EMAIL ?? "admin@example.com";
 const PASSWORD = process.env.ADMIN_PASSWORD ?? "toggle-wars-dev";
@@ -34,8 +36,16 @@ token = await api("POST", "/api/v1/auth/login/", { email: EMAIL, password: PASSW
 if (!token) throw new Error("Could not log in or sign up");
 
 const projects = await api("GET", "/api/v1/projects/");
-if (projects.some((p) => p.name === PROJECT)) console.log(`"${PROJECT}" already exists, nothing to do.`);
-else await seed();
+let project = projects.find((p) => p.name === PROJECT);
+if (project) console.log(`"${PROJECT}" already exists, nothing to seed.`);
+else project = await seed();
+
+// Point the Flag Lens extension at this instance when demo/ is opened (git-ignored: holds a token).
+mkdirSync("demo/.vscode", { recursive: true });
+writeFileSync("demo/.vscode/settings.json", JSON.stringify({
+  "flagLens.url": URL, "flagLens.token": token, "flagLens.projectId": project.id,
+}, null, 2));
+console.log("Wrote demo/.vscode/settings.json");
 
 // No process.exit(): on Windows it crashes Node while fetch sockets are still open.
 async function seed() {
@@ -61,4 +71,5 @@ for (const [name, { on, value }] of Object.entries(FLAGS)) {
 
 console.log(`Seeded "${PROJECT}" (id ${project.id}) with ${Object.keys(FLAGS).length} flags:`);
 for (const e of envs) console.log(`  ${e.name.padEnd(12)} client key ${e.api_key}`);
+return project;
 }
