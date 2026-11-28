@@ -1,0 +1,33 @@
+# Self-hosted Flagsmith for local dev. `docker compose up -d` -> http://localhost:8000
+services:
+  postgres:
+    image: postgres:15.5-alpine
+    environment:
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: flagsmith
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d flagsmith -U postgres"]
+      interval: 2s
+      retries: 30
+
+  flagsmith:
+    image: flagsmith/flagsmith:latest
+    environment:
+      DATABASE_URL: postgresql://postgres:password@postgres:5432/flagsmith
+      DJANGO_ALLOWED_HOSTS: "*"
+      DJANGO_SECRET_KEY: local-dev-only-secret
+      ENVIRONMENT: production
+      FLAGSMITH_DOMAIN: localhost:8000
+      USE_POSTGRES_FOR_ANALYTICS: "true"
+      # ponytail: runs background tasks inline; add a task-processor container if it gets slow
+      TASK_RUN_METHOD: SYNCHRONOUSLY
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
