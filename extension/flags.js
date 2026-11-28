@@ -19,10 +19,24 @@ async function fetchFlags({ url, token, projectId }) {
   const byFlag = {};
   await Promise.all(envs.map(async (env, i) => {
     for (const f of await get("/api/v1/flags/", { "X-Environment-Key": env.api_key })) {
-      (byFlag[f.feature.name] ??= [])[i] = { env: env.name, enabled: f.enabled, value: f.feature_state_value };
+      (byFlag[f.feature.name] ??= [])[i] = {
+        env: env.name, apiKey: env.api_key, featureId: f.feature.id, enabled: f.enabled, value: f.feature_state_value,
+      };
     }
   }));
   return { envs: envs.map((e) => e.name), byFlag };
+}
+
+// Flip one flag in one environment through the admin API. Returns the new enabled state.
+async function toggleFlag({ url, token }, state) {
+  const headers = { Authorization: `Token ${token}`, "Content-Type": "application/json" };
+  const base = `${url}/api/v1/environments/${state.apiKey}/featurestates/`;
+  const res = await fetch(`${base}?feature=${state.featureId}`, { headers });
+  if (!res.ok) throw new Error(`featurestates -> HTTP ${res.status}`);
+  const [fs] = (await res.json()).results;
+  const patch = await fetch(`${base}${fs.id}/`, { method: "PATCH", headers, body: JSON.stringify({ enabled: !fs.enabled }) });
+  if (!patch.ok) throw new Error(`toggle -> HTTP ${patch.status}`);
+  return !fs.enabled;
 }
 
 function summary(states) {
@@ -31,4 +45,4 @@ function summary(states) {
     .join("  ·  ");
 }
 
-module.exports = { findFlags, fetchFlags, summary };
+module.exports = { findFlags, fetchFlags, toggleFlag, summary };
