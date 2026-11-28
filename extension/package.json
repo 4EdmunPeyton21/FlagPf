@@ -1,10 +1,13 @@
 {
   "name": "flag-lens",
-  "displayName": "Flag Lens",
-  "description": "Live Flagsmith flag values inline in your code, straight from your self-hosted instance.",
-  "version": "0.0.1",
+  "displayName": "Flag Lens for Flagsmith",
+  "description": "See live Flagsmith flag values above every flag check, flip them per environment, and catch drift and stale flags. Works with self-hosted Flagsmith.",
+  "version": "0.1.0",
   "publisher": "toggle-wars",
   "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/AayushJB03/toggle-wars" },
+  "keywords": ["flagsmith", "feature flags", "feature toggles", "codelens", "self-hosted"],
+  "categories": ["Other"],
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.js",
   "activationEvents": [
@@ -15,13 +18,17 @@
     "onLanguage:python"
   ],
   "contributes": {
-    "commands": [{ "command": "flagLens.refresh", "title": "Flag Lens: Refresh flags" }],
+    "commands": [
+      { "command": "flagLens.connect", "title": "Flag Lens: Connect to Flagsmith" },
+      { "command": "flagLens.refresh", "title": "Flag Lens: Refresh flags" },
+      { "command": "flagLens.showStale", "title": "Flag Lens: Show stale flags" }
+    ],
     "configuration": {
       "title": "Flag Lens",
       "properties": {
-        "flagLens.url": { "type": "string", "default": "http://localhost:8000", "description": "Base URL of your Flagsmith instance." },
-        "flagLens.token": { "type": "string", "default": "", "description": "Flagsmith API token (Account settings > Keys)." },
-        "flagLens.projectId": { "type": "number", "default": 0, "description": "Flagsmith project ID." }
+        "flagLens.url": { "type": "string", "default": "http://localhost:8000", "description": "Base URL of your Flagsmith instance (self-hosted, or https://api.flagsmith.com)." },
+        "flagLens.projectId": { "type": "number", "default": 0, "description": "Flagsmith project ID. Set by 'Flag Lens: Connect to Flagsmith'." },
+        "flagLens.token": { "type": "string", "default": "", "description": "Fallback API token. Prefer 'Flag Lens: Connect to Flagsmith', which keeps the token in VS Code's encrypted secret storage." }
       }
     }
   }

@@ -3,7 +3,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-const { findFlags, fetchFlags, toggleFlag, summary, drift, staleFlags, dashboardUrl } = createRequire(import.meta.url)("./flags.js");
+const { findFlags, listProjects, fetchFlags, toggleFlag, summary, drift, staleFlags, dashboardUrl, authHeader } = createRequire(import.meta.url)("./flags.js");
+
+assert.equal(authHeader("abc"), "Token abc");
+assert.equal(authHeader("Api-Key ser.abc"), "Api-Key ser.abc");
 
 const names = findFlags(`
   flagsmith.hasFeature("a"); flags.isFeatureEnabled('b'); flags.getFeatureValue("c-d");
@@ -16,6 +19,8 @@ assert.deepEqual(demo, ["new_checkout", "dark_mode", "pricing_variant", "beta_se
 
 const s = JSON.parse(readFileSync("demo/.vscode/settings.json", "utf8"));
 const cfg = { url: s["flagLens.url"], token: s["flagLens.token"], projectId: s["flagLens.projectId"] };
+assert.ok((await listProjects(cfg)).some((p) => p.id === cfg.projectId && p.name === "toggle-wars-demo"));
+await assert.rejects(listProjects({ url: cfg.url, token: "wrong" }), /HTTP 401/);
 const data = await fetchFlags(cfg);
 assert.deepEqual(data.envs, ["Development", "Staging", "Production"]);
 assert.deepEqual(data.byFlag.new_checkout.map((x) => x.enabled), [true, true, false]);
