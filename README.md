@@ -1,65 +1,101 @@
 # FlagProof
 
-Check the enabled state of feature flags for synthetic users against a self-hosted Flagsmith environment. Each test names a persona, supplies its identity and traits, and declares the expected enabled state for each flag. Use an explicit null identity for anonymous environment evaluation.
+**Pre-flight rollout proof, root-cause attribution, drift diffing, multivariate split auditing, and live webhook guardrails for self-hosted Flagsmith.**
 
-## Run locally
+Built for **Toggle Wars: Track 03 (Build on Open Source Flagsmith)**. Most feature-flag tools only *view* or *toggle* flags. **FlagProof** proves how your Flagsmith rules actually behave for synthetic personas and in a real Chromium browser *before* (and *immediately when*) a change hits users.
 
-From this folder, with Python 3.12 or newer:
+## What Makes FlagProof Different
 
-```powershell
-python -m pip install -e .
-flagproof validate flagproof.yaml
-$env:FLAGSMITH_API_URL = 'http://localhost:8000'
-$env:FLAGSMITH_ENVIRONMENT_KEY = '<your SDK environment key>'
-flagproof run --config flagproof.yaml
-```
+1. **One-Command Self-Hosted Sandbox (`docker compose` + `flagproof bootstrap`)**
+   Spins up self-hosted Flagsmith + Postgres and seeds projects, `Development`/`Staging`/`Production` environments, boolean + remote config + multivariate flags, segments, and webhooks automatically—no manual clicking through onboarding.
+2. **Root-Cause Rule Attribution + Environment Drift Diff (`flagproof diff`)**
+   Instead of just saying `expected=False actual=True`, FlagProof evaluates Flagsmith's `/api/v1/environment-document/` (or Admin API snapshots) to pinpoint *which exact segment rule or identity override* caused a leak, and computes a Staging vs Production blast-radius matrix before promotion.
+3. **Zero-Code-Change Browser Intercept & Chaos Resilience (`--intercept`, `--chaos`)**
+   Use Playwright route interception (`--intercept`) plus per-persona headers/cookies/localStorage to test **unmodified** Flagsmith apps without `?persona=` query hacks. Add `--chaos` to simulate Flagsmith returning HTTP `503` and prove your app degrades safely without crashing.
+4. **Live Webhook Guardrail + Auto-Revert (`flagproof webhook --auto-revert`)**
+   Listens for Flagsmith `FLAG_UPDATED` webhooks (with HMAC signature verification), immediately runs FlagProof + Chromium checks on every dashboard edit, serves a live proof feed, and can automatically revert leaking changes via the Flagsmith Management API.
+5. **Multivariate Split Auditor + Contract Scaffolder (`audit-split`, `init`, Coverage %)**
+   Empirically tests `N` transient identities (`flagproof audit-split`) to verify A/B experiment traffic weights and deterministic bucketing before launching experiments, scans your codebase for Flagsmith SDK calls to score **Flag Coverage %**, and ships a drop-in GitHub Composite Action (`action.yml`).
 
-Validation works offline. To exercise the example against Flagsmith, create checkout_v2 disabled in your test environment, then enable it for a segment matching the user_type trait equal to beta. To demonstrate a leak, broaden the segment to include the regular shopper, then rerun. A missing flag fails even when the expectation is false.
+## Quick Start (Self-Hosted Flagsmith in 3 Commands)
 
-The CLI uses the Flagsmith SDK API with X-Environment-Key. It posts synthetic identities and traits to identities/ with transient evaluation and uses flags/ for anonymous requests. Both an instance root and an API URL ending in /api/v1/ are supported. Use `--browser` to also verify the visible checkout for each persona.
-
-Exit codes: 0 means all requested checks passed, 1 means an expectation failed, and 2 means invalid configuration or an evaluation error. An evaluation error takes precedence over a mismatch.
-
-## Demo shop
-
-Run these commands from the project folder in PowerShell. The first command downloads the official Flagsmith Compose configuration at a fixed source revision.
-
-```powershell
-Invoke-WebRequest 'https://raw.githubusercontent.com/Flagsmith/flagsmith/91eb6f75a7f2b165086ec6575e835844a938b2be/docker-compose.yml' -OutFile flagsmith-compose.yml
-docker compose -p flagproof-demo -f flagsmith-compose.yml up -d
-python -m pip install -e ".[demo]"
-```
-
-1. Open http://localhost:8000, complete local onboarding, and create a demo project. In its Development environment create a boolean feature named `checkout_v2` with its default **off**.
-2. Create a segment named **Checkout preview** with a single condition: trait `country` equals string `IN`. In Development add a segment override enabling `checkout_v2` for Checkout preview. This intentionally broad rule includes both signed-in demo shoppers.
-3. Set the two PowerShell environment variables shown above using the Development client SDK key. Run `flagproof run` and look for a regular-shopper leak. Then run `python demo_shop.py` and open http://localhost:8080/checkout. Select a persona and click Switch. Anonymous sees standard checkout. Both signed-in shoppers get express checkout. You can place a simulated order through either flow.
-4. In the Flagsmith dashboard edit the segment condition to `user_type` equals string `beta`, replacing the country condition. Refresh regular-shopper checkout to see standard checkout with an order review step. Beta still sees express. Stop the shop with Ctrl+C and repeat `flagproof run` in the same shell. All three cases should pass.
-
-For a direct persona link use `/checkout?persona=regular-shopper`, `beta-shopper`, or `anonymous-visitor` as the persona value. The shop remembers the choice in a cookie and reads current Flagsmith decisions on each checkout request. Run `docker compose -p flagproof-demo -f flagsmith-compose.yml stop` to stop the demo infrastructure.
-
-
-## Verify the checkout in Chromium
-
-With the demo shop running and the two Flagsmith variables set in a second terminal, run:
+From this directory with Docker and Python 3.12+:
 
 ```powershell
 python -m pip install -e ".[demo,browser]"
 python -m playwright install chromium
+docker compose up -d
+flagproof bootstrap --leak
+```
+
+Load the generated `.env.flagproof` variables, start the demo shop, and run FlagProof:
+
+```powershell
+Get-Content .env.flagproof | ForEach-Object { $k, $v = $_ -split '=', 2; Set-Item "Env:$k" $v }
+Start-Process python demo_shop.py
+flagproof run --browser --compare-env staging:production
+```
+
+Open the generated `flagproof-reports/.../index.html` to see:
+- `ROLLOUT LEAK` on `regular-shopper` with **Root Cause** (`Segment 'Checkout preview' (priority 0) matched [country EQUAL 'IN']`)
+- Chromium failure screenshots + Playwright trace ZIPs
+- **Environment Drift Matrix** (`Staging vs Production`) and **Codebase Flag Coverage %**
+
+Re-seed with the fixed rule (`user_type == beta`) and verify everything turns green:
+
+```powershell
+flagproof bootstrap
 flagproof run --browser
 ```
 
-Each persona gets a fresh browser context. FlagProof opens the contract path on `project.base_url`, passes the case name in the `persona` query parameter, and checks each selector for its expected visibility. Apps using this integration must map that parameter to the corresponding synthetic persona in their test environment. A hidden assertion accepts an absent element. An unsuccessful HTTP response is a runner error, including for hidden assertions.
+## Advanced Commands
 
-Open the printed `index.html` to inspect results. With the broad country rule, regular-shopper should show one flag leak and two UI failures. The evidence links open a screenshot and provide a trace ZIP. Run `python -m playwright show-trace <path-to-zip>` to inspect the trace locally. After tightening the segment, rerun the same command to see seven passing checks. Exit codes are 0 for success, 1 for mismatches, and 2 for setup or runtime errors.
+### 1. Zero-Code-Change Browser Intercept & Chaos Mode
+Test the unmodified client-side Flagsmith checkout (`/client-checkout`) with Playwright network interception and HTTP `503` outage simulation:
 
-Each browser run writes HTML, `results.json` and `junit.xml` in its own directory under `flagproof-reports`. Use `--report-dir <directory>` to choose a different parent or generate reports for a flags-only run.
+```powershell
+flagproof run --config flagproof.advanced.yaml --browser --intercept --chaos
+```
 
-## Continuous integration
+### 2. Staging vs Production Blast-Radius Diff
+```powershell
+flagproof diff --from-env staging --to-env production --fail-on-drift --report-dir flagproof-reports
+```
 
-The FlagProof workflow runs the real checkout and Chromium against a local Flagsmith API fixture on pushes and pull requests. It verifies both the leaking and corrected rules, including the failure evidence. Run the same test locally after installing the browser and demo dependencies:
+### 3. Multivariate & Experimentation Split Audit
+Verify deterministic 50/50 bucketing across 200 transient identities before running an Experiment:
+
+```powershell
+flagproof audit-split checkout_layout --samples 200 --expect compact=50,stepped=50 --tolerance 12 --report-dir flagproof-reports
+```
+
+### 4. Live Webhook Guardrail with Auto-Revert
+```powershell
+flagproof webhook --port 8090 --browser --auto-revert
+```
+Register `http://host.docker.internal:8090/webhook` in Flagsmith (or pass `--webhook-url` to `flagproof bootstrap`), edit a segment in the Flagsmith UI, and watch `http://127.0.0.1:8090/` catch leaks and roll them back automatically.
+
+### 5. Auto-Scaffold a Contract from Existing Code + Flagsmith
+```powershell
+flagproof init --environment-key $env:FLAGSMITH_ENVIRONMENT_KEY --output flagproof.generated.yaml
+```
+
+## Reuse in Any Repository (GitHub Action)
+
+```yaml
+- uses: 4EdmunPeyton21/FlagPf@flagproof-deliverable-1
+  with:
+    config: flagproof.yaml
+    browser: "true"
+    intercept: "true"
+    chaos: "true"
+    compare-env: staging:production
+    flagsmith-api-url: ${{ vars.FLAGSMITH_API_URL }}
+    flagsmith-environment-key: ${{ secrets.FLAGSMITH_ENVIRONMENT_KEY }}
+```
+
+## Running the Test Suite
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
-
-For a live check, configure the GitHub repository variable `FLAGSMITH_API_URL` with a test instance reachable by the Actions runner, and the repository secret `FLAGSMITH_ENVIRONMENT_KEY` with its client SDK key. Once the workflow is on the default branch, open **Actions → FlagProof → Run workflow** and select the live option. The job starts the demo shop, propagates the verification exit code and uploads the report directory as the `flagproof-live` artifact, including on rollout failures.

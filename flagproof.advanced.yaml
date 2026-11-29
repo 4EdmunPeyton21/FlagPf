@@ -1,0 +1,45 @@
+project:
+  name: demo-shop-client
+  base_url: http://localhost:8080
+flagsmith:
+  api_url: ${FLAGSMITH_API_URL}
+  environment_key: ${FLAGSMITH_ENVIRONMENT_KEY}
+  environments:
+    staging: ${FLAGSMITH_STAGING_KEY}
+    production: ${FLAGSMITH_PROD_KEY}
+  server_key: ${FLAGSMITH_SERVER_KEY}
+tests:
+  - name: beta-shopper
+    identity: flagproof_beta
+    traits: {user_type: beta, country: IN}
+    flags:
+      checkout_v2:
+        enabled: true
+      shipping_banner:
+        enabled: true
+        value_regex: "shipping"
+    browser:
+      path: /client-checkout
+      intercept: true
+      assertions:
+        - {selector: "[data-testid='checkout-v2']", state: visible}
+        - {selector: "[data-testid='shipping-banner']", state: visible}
+    chaos:
+      path: /client-checkout
+      assertions:
+        - {selector: "[data-testid='checkout-v1']", state: visible}
+        - {selector: "[data-testid='chaos-fallback']", state: visible}
+  - name: regular-shopper
+    identity: flagproof_regular
+    traits: {user_type: regular, country: IN}
+    flags:
+      checkout_v2: false
+      shipping_banner:
+        enabled: true
+        value: "Free express shipping over $35"
+    browser:
+      path: /client-checkout
+      intercept: true
+      assertions:
+        - {selector: "[data-testid='checkout-v1']", state: visible}
+        - {selector: "[data-testid='checkout-v2']", state: hidden}
