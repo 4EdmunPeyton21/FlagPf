@@ -1,0 +1,73 @@
+name: "FlagProof Rollout Verification"
+description: "Verify Flagsmith persona rollout contracts, drift, and Chromium UI evidence in CI."
+inputs:
+  config:
+    description: "Path to flagproof.yaml contract"
+    required: false
+    default: "flagproof.yaml"
+  browser:
+    description: "Run Playwright Chromium checks"
+    required: false
+    default: "true"
+  intercept:
+    description: "Use Playwright Flagsmith route interception"
+    required: false
+    default: "false"
+  chaos:
+    description: "Run Flagsmith HTTP 503 outage resilience checks"
+    required: false
+    default: "false"
+  compare-env:
+    description: "Optional environment pair to diff (e.g. staging:production)"
+    required: false
+    default: ""
+  fail-on-drift:
+    description: "Fail build if environment drift is detected"
+    required: false
+    default: "false"
+  report-dir:
+    description: "Directory for FlagProof reports"
+    required: false
+    default: "flagproof-reports"
+  flagsmith-api-url:
+    description: "Flagsmith API base URL"
+    required: true
+  flagsmith-environment-key:
+    description: "Flagsmith client SDK key"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install FlagProof
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        if [ "${{ inputs.browser }}" = "true" ]; then
+          python -m pip install "${{ github.action_path }}[browser]"
+          python -m playwright install --with-deps chromium
+        else
+          python -m pip install "${{ github.action_path }}"
+        fi
+    - name: Run FlagProof
+      shell: bash
+      env:
+        FLAGSMITH_API_URL: ${{ inputs.flagsmith-api-url }}
+        FLAGSMITH_ENVIRONMENT_KEY: ${{ inputs.flagsmith-environment-key }}
+      run: |
+        ARGS=(run --config "${{ inputs.config }}" --report-dir "${{ inputs.report-dir }}")
+        if [ "${{ inputs.browser }}" = "true" ]; then ARGS+=(--browser); fi
+        if [ "${{ inputs.intercept }}" = "true" ]; then ARGS+=(--intercept); fi
+        if [ "${{ inputs.chaos }}" = "true" ]; then ARGS+=(--chaos); fi
+        if [ -n "${{ inputs.compare-env }}" ]; then ARGS+=(--compare-env "${{ inputs.compare-env }}"); fi
+        if [ "${{ inputs.fail-on-drift }}" = "true" ]; then ARGS+=(--fail-on-drift); fi
+        flagproof "${ARGS[@]}"
+    - name: Upload FlagProof Evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: flagproof-report
+        path: ${{ inputs.report-dir }}

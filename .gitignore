@@ -1,6 +1,7 @@
 __pycache__/
+*.py[cod]
 *.egg-info/
-.flagproof-deps/
-.flagproof-browsers/
-.publish-git/
+.pytest_cache/
 flagproof-reports/
+.env.flagproof
+flagsmith-compose.yml

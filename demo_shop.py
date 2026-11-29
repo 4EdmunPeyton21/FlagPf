@@ -1,11 +1,11 @@
-"""Local FlagProof checkout demo. Run from the project root."""
+"""Local FlagProof checkout demo (SSR + client-side SDK checkout). Run from the project root."""
 from pathlib import Path
 
 import requests
 import yaml
 from flask import Flask, abort, make_response, render_template, request
 
-from flagproof import Contract, evaluate, setting
+from flagproof import Contract, evaluate_detailed, setting
 
 
 app = Flask(__name__)
@@ -23,15 +23,36 @@ def checkout():
     if not base.endswith("/api/v1"):
         base += "/api/v1"
     try:
-        flags = evaluate(base, setting(contract.flagsmith.environment_key), personas[persona])
-        express = flags["checkout_v2"]
+        flags = evaluate_detailed(base, setting(contract.flagsmith.environment_key), personas[persona])
+        express = flags["checkout_v2"]["enabled"]
+        banner = flags.get("shipping_banner", {}).get("value") if flags.get("shipping_banner", {}).get("enabled") else None
+        layout = flags.get("checkout_layout", {}).get("value") if flags.get("checkout_layout", {}).get("enabled") else "standard"
     except (requests.RequestException, ValueError, KeyError):
         return "Checkout unavailable. Check the Flagsmith connection and checkout_v2 flag.", 503
-    response = make_response(render_template("checkout.html", persona=persona, personas=personas,
-                                             express=express, review=request.args.get("step") == "review"))
+    response = make_response(
+        render_template(
+            "checkout.html",
+            persona=persona,
+            personas=personas,
+            express=express,
+            banner=banner,
+            layout=layout,
+            review=request.args.get("step") == "review",
+        )
+    )
     response.set_cookie("persona", persona, httponly=True, samesite="Lax")
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.get("/client-checkout")
+def client_checkout():
+    """Unmodified client-side Flagsmith checkout route used to showcase --intercept and --chaos."""
+    api_url = setting(contract.flagsmith.api_url).rstrip("/")
+    if not api_url.endswith("/api/v1"):
+        api_url += "/api/v1"
+    env_key = setting(contract.flagsmith.environment_key)
+    return render_template("client_checkout.html", api_url=api_url, env_key=env_key)
 
 
 @app.post("/order")

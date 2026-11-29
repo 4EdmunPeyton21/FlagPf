@@ -4,10 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flagproof"
-version = "0.1.0"
-description = "Verify persona rollout expectations against Flagsmith"
+version = "0.2.0"
+description = "Contract testing, rule attribution, drift diffing, split auditing, and browser proof for self-hosted Flagsmith"
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.12"
-dependencies = ["PyYAML>=6,<7", "pydantic>=2,<3", "requests>=2.32,<3"]
+dependencies = ["PyYAML>=6,<7", "pydantic>=2,<3", "requests>=2.32,<3", "Flask>=3,<4"]
 
 [project.optional-dependencies]
 browser = ["playwright>=1.48,<2"]
@@ -17,4 +19,12 @@ demo = ["Flask>=3,<4"]
 flagproof = "flagproof:main"
 
 [tool.setuptools]
-py-modules = ["flagproof", "flagproof_reports", "flagproof_browser"]
+py-modules = [
+  "flagproof",
+  "flagproof_bootstrap",
+  "flagproof_browser",
+  "flagproof_engine",
+  "flagproof_reports",
+  "flagproof_scanner",
+  "flagproof_webhook",
+]
