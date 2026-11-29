@@ -1,0 +1,24 @@
+project:
+  name: demo-shop
+  base_url: http://localhost:8080
+flagsmith:
+  api_url: ${FLAGSMITH_API_URL}
+  environment_key: ${FLAGSMITH_ENVIRONMENT_KEY}
+tests:
+  - name: beta-shopper
+    identity: flagproof_beta
+    traits: {user_type: beta, country: IN}
+    flags: {checkout_v2: true}
+    browser:
+      path: /checkout
+      assertions: [{selector: "[data-testid='checkout-v2']", state: visible}]
+  - name: regular-shopper
+    identity: flagproof_regular
+    traits: {user_type: regular, country: IN}
+    flags: {checkout_v2: false}
+    browser:
+      path: /checkout
+      assertions: [{selector: "[data-testid='checkout-v1']", state: visible}, {selector: "[data-testid='checkout-v2']", state: hidden}]
+  - name: anonymous-visitor
+    identity: null
+    flags: {checkout_v2: false}

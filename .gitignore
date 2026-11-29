@@ -1,7 +1,0 @@
-node_modules/
-*.vsix
-# written by seed.mjs, holds a local Flagsmith token
-demo/.vscode/settings.json
-
-.claude/
-skills-lock.json
