@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout · Field Notes Supply</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f4ed;color:#22392d;font:16px/1.5 "DM Sans",system-ui,sans-serif}header,main{max-width:900px;margin:auto;padding:24px}header{border-bottom:1px solid #bcc7bc;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}header strong,h1,h2{font-family:"Baskervville",Georgia,serif}header strong{font-size:24px}main{margin:7vh auto}h1{font-size:clamp(36px,6vw,58px);line-height:1.05;margin:12px 0 30px}article{background:#fffdf8;border:1px solid #c9d1c6;padding:clamp(20px,4vw,40px);border-radius:12px}select,button{font:inherit;padding:8px;border-radius:5px}button,.action{background:#244c36;color:white;border:0;padding:11px 18px;display:inline-block;text-decoration:none;cursor:pointer;border-radius:5px}label{display:inline-block}p{margin:12px 0}hr{border:0;border-top:1px solid #ccd3c9;margin:22px 0}
+</style>
+<header><strong>Field Notes Supply</strong>
+{% if not confirmed %}<form action="/checkout"><label>View as <select name="persona">{% for name in personas %}<option value="{{ name }}" {% if persona==name %}selected{% endif %}>{{ name|replace('-', ' ')|title }}</option>{% endfor %}</select></label> <button>Switch</button></form>{% endif %}</header>
+<main>{% if confirmed %}<article data-testid="confirmation"><h1>Order confirmed</h1><p>Your demo order for one field notebook is complete.</p><a href="/checkout">Return to checkout</a></article>
+{% else %}<article data-testid="checkout-v{{ 2 if express else 1 }}">
+<p>{{ 'Checkout v2' if express else 'Checkout v1' }}</p><h1>{{ 'Express checkout' if express else ('Review your order' if review else 'Standard checkout') }}</h1>
+<h2>Field notebook</h2><p>Olive linen cover · 1 × $18.00</p><hr>
+{% if express or review %}<p>Delivery · Standard shipping included</p><p><strong>Total · $18.00</strong></p><form method="post" action="/order"><button>Place demo order</button></form>
+{% else %}<p>Delivery · Standard shipping included</p><a class="action" href="/checkout?step=review">Continue to order review</a>{% endif %}
+</article>{% endif %}</main></html>

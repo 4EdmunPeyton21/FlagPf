@@ -22,3 +22,6 @@ tests:
   - name: anonymous-visitor
     identity: null
     flags: {checkout_v2: false}
+    browser:
+      path: /checkout
+      assertions: [{selector: "[data-testid='checkout-v1']", state: visible}]

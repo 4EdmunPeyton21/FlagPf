@@ -9,6 +9,9 @@ description = "Verify persona rollout expectations against Flagsmith"
 requires-python = ">=3.12"
 dependencies = ["PyYAML>=6,<7", "pydantic>=2,<3", "requests>=2.32,<3"]
 
+[project.optional-dependencies]
+demo = ["Flask>=3,<4"]
+
 [project.scripts]
 flagproof = "flagproof:main"
 
