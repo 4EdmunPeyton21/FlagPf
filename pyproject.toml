@@ -10,10 +10,11 @@ requires-python = ">=3.12"
 dependencies = ["PyYAML>=6,<7", "pydantic>=2,<3", "requests>=2.32,<3"]
 
 [project.optional-dependencies]
+browser = ["playwright>=1.48,<2"]
 demo = ["Flask>=3,<4"]
 
 [project.scripts]
 flagproof = "flagproof:main"
 
 [tool.setuptools]
-py-modules = ["flagproof"]
+py-modules = ["flagproof", "flagproof_reports", "flagproof_browser"]

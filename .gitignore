@@ -1,0 +1,6 @@
+__pycache__/
+*.egg-info/
+.flagproof-deps/
+.flagproof-browsers/
+.publish-git/
+flagproof-reports/

@@ -1,0 +1,40 @@
+name: FlagProof
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Check the demo shop against a configured Flagsmith environment
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  checkout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ".[demo,browser]"
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest discover -s tests -v
+      - name: Verify live rollout
+        if: github.event_name == 'workflow_dispatch' && inputs.live
+        env:
+          FLAGSMITH_API_URL: ${{ vars.FLAGSMITH_API_URL }}
+          FLAGSMITH_ENVIRONMENT_KEY: ${{ secrets.FLAGSMITH_ENVIRONMENT_KEY }}
+        run: |
+          python demo_shop.py &
+          for i in {1..30}; do
+            if curl -s -o /dev/null http://localhost:8080/checkout; then break; fi
+            sleep 1
+          done
+          flagproof run --browser
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.live
+        with:
+          name: flagproof-live
+          path: flagproof-reports/
