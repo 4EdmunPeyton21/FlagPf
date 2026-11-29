@@ -1,32 +1,39 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Client Checkout · Field Notes Supply</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f7f4ed;color:#22392d;font:16px/1.5 system-ui,sans-serif}main{max-width:760px;margin:8vh auto;padding:24px}article{background:#fffdf8;border:1px solid #c9d1c6;padding:32px;border-radius:12px}.banner{background:#e7efe8;border:1px solid #b5c9b8;padding:8px 12px;border-radius:8px;margin-bottom:16px}
+*{box-sizing:border-box}body{margin:0;background:#f7f4ed;color:#22392d;font:16px/1.5 system-ui,sans-serif}header,main,footer{max-width:760px;margin:auto;padding:20px 24px}header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #bcc7bc}main{margin:6vh auto 2vh}article{background:#fffdf8;border:1px solid #c9d1c6;padding:32px;border-radius:12px}.banner{background:#e7efe8;border:1px solid #b5c9b8;padding:8px 12px;border-radius:8px;margin-bottom:16px}.inspector{background:#eef3ee;border:1px solid #c2cec3;border-radius:10px;padding:12px 16px;font-size:13px}.inspector summary{cursor:pointer;font-weight:600}.inspector pre{background:#fffdf8;border:1px solid #d5ddd5;border-radius:8px;padding:10px;overflow-x:auto;margin:10px 0 0}a{color:#244c36;font-weight:600;text-decoration:none}
 </style>
+<header><strong>Field Notes Supply · Client SPA</strong><a href="/checkout">← SSR Persona Checkout</a></header>
 <main id="app" data-api-url="{{ api_url }}" data-env-key="{{ env_key }}">
   <article data-testid="checkout-loading">Loading Flagsmith checkout…</article>
 </main>
+<footer><details class="inspector" data-testid="flagsmith-inspector"><summary>Flagsmith Client SDK Inspector</summary><pre id="inspector-json">Loading…</pre></details></footer>
 <script>
 (async function () {
   const root = document.getElementById("app");
+  const inspector = document.getElementById("inspector-json");
   const apiUrl = root.dataset.apiUrl;
   const envKey = root.dataset.envKey;
   let express = false;
   let banner = null;
   let degraded = false;
+  let raw = null;
   try {
     const res = await fetch(`${apiUrl}/flags/`, { headers: { "X-Environment-Key": envKey } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const list = await res.json();
+    raw = list;
     const byName = Object.fromEntries(list.map((f) => [f.feature.name, f]));
     express = Boolean(byName.checkout_v2?.enabled);
     if (byName.shipping_banner?.enabled && byName.shipping_banner.feature_state_value) {
       banner = byName.shipping_banner.feature_state_value;
     }
-  } catch (_err) {
+  } catch (err) {
     degraded = true;
     express = false;
+    raw = { fallback: true, error: String(err) };
   }
+  inspector.textContent = JSON.stringify(raw, null, 2);
   const bannerHtml = banner ? `<div class="banner" data-testid="shipping-banner">${banner}</div>` : "";
   const fallbackNote = degraded ? `<p data-testid="chaos-fallback">Flagsmith unavailable; safe standard checkout fallback active.</p>` : "";
   const testId = express ? "checkout-v2" : "checkout-v1";

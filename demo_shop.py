@@ -37,6 +37,8 @@ def checkout():
             express=express,
             banner=banner,
             layout=layout,
+            flag_states=flags,
+            persona_traits=personas[persona].traits,
             review=request.args.get("step") == "review",
         )
     )

@@ -5,11 +5,14 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import webbrowser
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import mkdtemp
+from threading import Thread
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -24,8 +27,8 @@ from flagproof_engine import (
     fetch_environment_document,
     normalize_api_base,
 )
-from flagproof_reports import record, write_reports
-from flagproof_scanner import compute_coverage, dump_contract_yaml, scan_codebase, scaffold_contract
+from flagproof_reports import colorize, record, write_reports
+from flagproof_scanner import compute_coverage, dump_contract_yaml, export_sarif, scan_codebase, scan_codebase_locations, scaffold_contract
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -268,6 +271,7 @@ def execute_contract(
     scan_root: Path | None = None,
     document_path: Path | None = None,
     report_dir: Path | None = None,
+    sarif_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run FlagProof verification for a contract file and return structured results."""
     contract = Contract.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8-sig")))
@@ -275,6 +279,7 @@ def execute_contract(
     key = setting(contract.flagsmith.environment_key)
 
     rows: list[dict[str, Any]] = []
+    previews: list[dict[str, str]] = []
     drift_rows: list[dict[str, Any]] | None = None
     folder: Path | None = None
     browser_cases = [case for case in contract.tests if case.browser]
@@ -313,7 +318,7 @@ def execute_contract(
                 right_eval = _evaluate_env_map(base, right_key, contract.tests)
             drift_rows = diff_environments(contract.tests, left_eval, right_eval, left_label, right_label)
             for d in drift_rows:
-                print(f"{d['status']}  {d['persona']}  {d['check']}  {d['detail']}")
+                print(f"{colorize(d['status'])}  {d['persona']}  {d['check']}  {d['detail']}")
             if fail_on_drift and any(d["status"] == "DRIFT" for d in drift_rows):
                 rows.append({"persona": "drift", "check": f"{left_label}-vs-{right_label}", "status": "FAIL", "detail": "Environment drift detected", "attribution": "", "evidence": []})
 
@@ -332,19 +337,129 @@ def execute_contract(
                     evaluated_by_case=evaluated_by_case,
                     intercept=intercept,
                     chaos=chaos,
+                    previews=previews,
                 )
     except (OSError, ValueError) as exc:
         record(rows, "runner", "configuration", "ERROR", str(exc))
 
-    coverage = compute_coverage(scan_codebase(scan_root or config_path.parent), contract.tests) if folder else None
+    scan_target = scan_root or config_path.parent
+    coverage = compute_coverage(scan_codebase(scan_target), contract.tests) if folder else None
     if folder:
-        write_reports(folder, contract.project.name, rows, coverage=coverage, drift_rows=drift_rows)
+        write_reports(
+            folder,
+            contract.project.name,
+            rows,
+            coverage=coverage,
+            drift_rows=drift_rows,
+            previews=previews if browser else None,
+        )
+        export_sarif(rows, scan_codebase_locations(scan_target), folder / "results.sarif")
+    if sarif_path:
+        export_sarif(rows, scan_codebase_locations(scan_target), sarif_path)
+
+    leaked_personas = sorted({r["persona"] for r in rows if r["status"] == "ROLLOUT LEAK"})
+    if leaked_personas:
+        total_personas = len(contract.tests)
+        print(
+            f"{colorize('ROLLOUT LEAK')}  Blast radius: {len(leaked_personas)}/{total_personas} "
+            f"personas affected ({', '.join(leaked_personas)})"
+        )
 
     if any(row["status"] == "ERROR" for row in rows):
         exit_code = 2
     else:
         exit_code = int(any(row["status"] != "PASS" for row in rows))
     return {"exit_code": exit_code, "rows": rows, "drift_rows": drift_rows, "coverage": coverage, "report_folder": folder}
+
+
+def run_doctor(config_path: Path) -> tuple[int, list[dict[str, str]]]:
+    """Verify Flagsmith connectivity, contract validity, Playwright Chromium, and codebase coverage."""
+    checks: list[dict[str, str]] = []
+
+    def add(name: str, status: str, detail: str) -> None:
+        checks.append({"name": name, "status": status, "detail": detail})
+        print(f"{colorize(status)}  {name}  {detail}")
+
+    py_ok = sys.version_info >= (3, 12)
+    add("python", "PASS" if py_ok else "FAIL", f"{sys.version.split()[0]} (requires >=3.12)")
+
+    contract: Contract | None = None
+    try:
+        contract = Contract.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8-sig")))
+        add("contract", "PASS", f"{config_path} ({len(contract.tests)} persona cases)")
+    except (ValidationError, yaml.YAMLError, OSError) as exc:
+        add("contract", "FAIL", str(exc))
+
+    if contract is not None:
+        try:
+            api_url = _validate_http_url(setting(contract.flagsmith.api_url), "api_url")
+            key = setting(contract.flagsmith.environment_key)
+            resp = requests.get(
+                f"{normalize_api_base(api_url)}/flags/",
+                headers={"X-Environment-Key": key},
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                add("flagsmith", "PASS", f"Connected to {api_url} ({len(resp.json())} flags)")
+            else:
+                add("flagsmith", "FAIL", f"{api_url}/api/v1/flags/ returned HTTP {resp.status_code}")
+        except (requests.RequestException, ValueError) as exc:
+            add("flagsmith", "FAIL", str(exc))
+
+        server_key = _optional_setting(contract.flagsmith.server_key) or os.getenv("FLAGSMITH_SERVER_KEY")
+        admin_tok = _optional_setting(contract.flagsmith.admin_token) or os.getenv("FLAGSMITH_ADMIN_TOKEN")
+        add(
+            "attribution",
+            "PASS" if (server_key or admin_tok) else "DRIFT",
+            "server_key/admin_token configured" if (server_key or admin_tok) else "set FLAGSMITH_SERVER_KEY for live rule attribution",
+        )
+        cov = compute_coverage(scan_codebase(config_path.parent), contract.tests)
+        add("coverage", "PASS", f"{cov['tested_count']}/{cov['total_count']} flags covered ({cov['coverage_pct']}%)")
+
+    try:
+        import playwright.sync_api  # noqa: F401
+
+        add("playwright", "PASS", "Playwright installed")
+    except ImportError:
+        add("playwright", "DRIFT", "Install .[browser] and run playwright install chromium")
+
+    docker_bin = shutil.which("docker")
+    add("docker", "PASS" if docker_bin else "DRIFT", docker_bin or "docker not found in PATH")
+
+    failed = any(c["status"] == "FAIL" for c in checks)
+    return (1 if failed else 0), checks
+
+
+def run_demo(
+    config_path: Path,
+    *,
+    port: int = 8080,
+    report_dir: Path = Path("flagproof-reports"),
+    open_browser: bool = True,
+) -> int:
+    """Start demo_shop in-process, verify all personas in Chromium, and open the HTML proof report."""
+    from werkzeug.serving import make_server
+
+    from demo_shop import app as shop_app
+
+    server = make_server("127.0.0.1", port, shop_app, threaded=True)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8-sig"))
+        raw["project"]["base_url"] = f"http://127.0.0.1:{server.server_port}"
+        temp_dir = Path(mkdtemp(prefix="flagproof-demo-"))
+        temp_cfg = temp_dir / "demo.yaml"
+        temp_cfg.write_text(yaml.safe_dump(raw), encoding="utf-8")
+        result = execute_contract(temp_cfg, browser=True, report_dir=report_dir, scan_root=config_path.parent)
+        folder = result.get("report_folder")
+        if open_browser and folder:
+            webbrowser.open((Path(folder) / "index.html").resolve().as_uri())
+        return int(result["exit_code"])
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def run_split_audit(
@@ -451,6 +566,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--scan-root", type=Path, help="Codebase root for Flag Coverage scanning")
     run.add_argument("--document", type=Path, help="Optional Flagsmith environment-document JSON for offline attribution")
     run.add_argument("--report-dir", type=Path, help="Parent directory for per-run HTML, JSON, Markdown, and JUnit reports")
+    run.add_argument("--sarif", type=Path, help="Write SARIF 2.1.0 diagnostics file for IDE/GitHub integration")
 
     diff = sub.add_parser("diff", help="Compare persona flag evaluations across two Flagsmith environments")
     diff.add_argument("--config", default="flagproof.yaml")
@@ -496,7 +612,17 @@ def _build_parser() -> argparse.ArgumentParser:
     hook.add_argument("--intercept", action="store_true")
     hook.add_argument("--auto-revert", action="store_true")
     hook.add_argument("--secret")
+    hook.add_argument("--notify-url", default=os.getenv("FLAGPROOF_NOTIFY_URL"), help="Slack or Discord incoming webhook URL")
     hook.add_argument("--report-dir", type=Path, default=Path("flagproof-reports"))
+
+    doc_cmd = sub.add_parser("doctor", help="Check Flagsmith connectivity, config, Playwright, and codebase coverage")
+    doc_cmd.add_argument("--config", default="flagproof.yaml")
+
+    demo_cmd = sub.add_parser("demo", help="Launch demo_shop, verify in Chromium, and open the proof report")
+    demo_cmd.add_argument("--config", default="flagproof.yaml")
+    demo_cmd.add_argument("--port", type=int, default=8080)
+    demo_cmd.add_argument("--report-dir", type=Path, default=Path("flagproof-reports"))
+    demo_cmd.add_argument("--no-open", action="store_true")
     return parser
 
 
@@ -550,6 +676,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Init error: {exc}", file=sys.stderr)
             return 2
 
+    if args.command == "doctor":
+        code, _ = run_doctor(Path(args.config))
+        return code
+
+    if args.command == "demo":
+        try:
+            return run_demo(
+                Path(args.config),
+                port=args.port,
+                report_dir=args.report_dir,
+                open_browser=not args.no_open,
+            )
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            print(f"Demo error: {exc}", file=sys.stderr)
+            return 2
+
     try:
         raw_cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8-sig"))
         contract = Contract.model_validate(raw_cfg)
@@ -581,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
             scan_root=args.scan_root,
             document_path=args.document,
             report_dir=args.report_dir,
+            sarif_path=args.sarif,
         )
         return int(result["exit_code"])
 
@@ -637,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
             auto_revert=args.auto_revert,
             api_url=api_url,
             admin_token=admin_token,
+            notify_url=args.notify_url,
         )
         app.run(host=args.host, port=args.port)
         return 0

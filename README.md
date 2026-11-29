@@ -69,13 +69,20 @@ Verify deterministic 50/50 bucketing across 200 transient identities before runn
 flagproof audit-split checkout_layout --samples 200 --expect compact=50,stepped=50 --tolerance 12 --report-dir flagproof-reports
 ```
 
-### 4. Live Webhook Guardrail with Auto-Revert
+### 4. Live Webhook Guardrail with Auto-Revert & Slack/Discord Alerts
 ```powershell
-flagproof webhook --port 8090 --browser --auto-revert
+flagproof webhook --port 8090 --browser --auto-revert --notify-url https://hooks.slack.com/services/...
 ```
-Register `http://host.docker.internal:8090/webhook` in Flagsmith (or pass `--webhook-url` to `flagproof bootstrap`), edit a segment in the Flagsmith UI, and watch `http://127.0.0.1:8090/` catch leaks and roll them back automatically.
+Register `http://host.docker.internal:8090/webhook` in Flagsmith (or pass `--webhook-url` to `flagproof bootstrap`), edit a segment in the Flagsmith UI, and watch `http://127.0.0.1:8090/` auto-refresh every 2 seconds, catch leaks, and roll them back automatically.
 
-### 5. Auto-Scaffold a Contract from Existing Code + Flagsmith
+### 5. Pre-Flight Diagnostics, One-Command Demo & SARIF IDE Diagnostics
+```powershell
+flagproof doctor
+flagproof demo
+flagproof run --browser --sarif flagproof.sarif
+```
+
+### 6. Auto-Scaffold a Contract from Existing Code + Flagsmith
 ```powershell
 flagproof init --environment-key $env:FLAGSMITH_ENVIRONMENT_KEY --output flagproof.generated.yaml
 ```

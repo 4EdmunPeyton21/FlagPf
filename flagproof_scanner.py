@@ -1,6 +1,7 @@
 """Scan application code for Flagsmith flag usage and scaffold flagproof.yaml contracts."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -20,9 +21,9 @@ SDK_CALL_RE = re.compile(
 )
 
 
-def scan_codebase(root: Path) -> dict[str, list[str]]:
-    """Return mapping of Flagsmith flag names referenced in source files to relative file paths."""
-    found: dict[str, set[str]] = {}
+def scan_codebase_locations(root: Path) -> dict[str, list[dict[str, Any]]]:
+    """Return mapping of Flagsmith flag names to source file and 1-based line locations."""
+    found: dict[str, list[dict[str, Any]]] = {}
     if not root.exists():
         return {}
     for path in root.rglob("*"):
@@ -38,8 +39,71 @@ def scan_codebase(root: Path) -> dict[str, list[str]]:
         for match in SDK_CALL_RE.finditer(text):
             name = match.group(1) or match.group(2)
             if name:
-                found.setdefault(name, set()).add(rel)
-    return {name: sorted(paths) for name, paths in sorted(found.items())}
+                line = text.count("\n", 0, match.start()) + 1
+                entries = found.setdefault(name, [])
+                if not any(e["file"] == rel and e["line"] == line for e in entries):
+                    entries.append({"file": rel, "line": line})
+    return {name: entries for name, entries in sorted(found.items())}
+
+
+def scan_codebase(root: Path) -> dict[str, list[str]]:
+    """Return mapping of Flagsmith flag names referenced in source files to relative file paths."""
+    locs = scan_codebase_locations(root)
+    return {name: sorted({entry["file"] for entry in entries}) for name, entries in locs.items()}
+
+
+def export_sarif(
+    rows: list[dict[str, Any]],
+    locations: dict[str, list[dict[str, Any]]],
+    output_path: Path,
+) -> Path:
+    """Write SARIF 2.1.0 diagnostics mapping leaking/failing flags to source file lines."""
+    results = []
+    for row in rows:
+        if row.get("status") not in {"ROLLOUT LEAK", "FAIL"}:
+            continue
+        flag_name = str(row.get("check", ""))
+        locs = locations.get(flag_name) or [{"file": "flagproof.yaml", "line": 1}]
+        msg = f"{row['persona']} ({row['status']}): {row['detail']}"
+        if row.get("attribution"):
+            msg += f" | Root cause: {row['attribution']}"
+        for loc in locs:
+            results.append(
+                {
+                    "ruleId": f"flagproof/{row['status'].lower().replace(' ', '-')}",
+                    "level": "error",
+                    "message": {"text": msg},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": loc["file"]},
+                                "region": {"startLine": loc["line"]},
+                            }
+                        }
+                    ],
+                }
+            )
+    sarif = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "FlagProof",
+                        "informationUri": "https://github.com/4EdmunPeyton21/FlagPf",
+                        "rules": [
+                            {"id": "flagproof/rollout-leak", "shortDescription": {"text": "Flagsmith rollout leak detected"}},
+                            {"id": "flagproof/fail", "shortDescription": {"text": "FlagProof contract expectation failed"}},
+                        ],
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    output_path.write_text(json.dumps(sarif, indent=2), encoding="utf-8")
+    return output_path
 
 
 def compute_coverage(scanned_flags: dict[str, list[str]], cases: list[Any], extra_flags: list[str] | None = None) -> dict[str, Any]:

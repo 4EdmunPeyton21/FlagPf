@@ -17,12 +17,12 @@ from flask import Flask, jsonify, request
 from werkzeug.serving import make_server
 
 from demo_shop import app as shop
-from flagproof import Contract, execute_contract, main
+from flagproof import Contract, execute_contract, main, run_doctor
 from flagproof_bootstrap import bootstrap_flagsmith
 from flagproof_engine import attribute_flag, diff_environments, evaluate_rule_tree
 from flagproof_reports import write_reports
-from flagproof_scanner import compute_coverage, scan_codebase, scaffold_contract
-from flagproof_webhook import create_webhook_app, verify_signature
+from flagproof_scanner import compute_coverage, export_sarif, scan_codebase, scan_codebase_locations, scaffold_contract
+from flagproof_webhook import create_webhook_app, send_chat_notification, verify_signature
 
 
 @contextmanager
@@ -136,6 +136,9 @@ class EngineAndScannerUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "app.py").write_text('flagsmith.has_feature("checkout_v2")\nflagsmith.get_feature_value("promo_banner")\n')
+            locs = scan_codebase_locations(root)
+            self.assertEqual(locs["checkout_v2"][0]["line"], 1)
+            self.assertEqual(locs["promo_banner"][0]["line"], 2)
             scanned = scan_codebase(root)
             self.assertIn("checkout_v2", scanned)
             self.assertIn("promo_banner", scanned)
@@ -154,9 +157,13 @@ class EngineAndScannerUnitTests(unittest.TestCase):
                     "status": "ROLLOUT LEAK",
                     "detail": "expected=False actual=True",
                     "attribution": "Segment 'Checkout preview' matched",
-                    "evidence": ["shot.png"],
+                    "evidence": ["shot.png", "trace.zip"],
                 }
             ]
+            sarif_file = export_sarif(rows, locs, report_dir / "results.sarif")
+            sarif = json.loads(sarif_file.read_text(encoding="utf-8"))
+            self.assertEqual(sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"], 1)
+
             with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary_file)):
                 write_reports(
                     report_dir,
@@ -164,10 +171,15 @@ class EngineAndScannerUnitTests(unittest.TestCase):
                     rows,
                     coverage=cov,
                     drift_rows=drift,
+                    previews=[{"persona": "regular-shopper", "mode": "browser", "status": "FAIL", "image": "shot.png"}],
                     split_report={"flag": "checkout_layout", "samples": 200, "deterministic": True, "status": "PASS", "distribution": {"compact": {"count": 100, "pct": 50.0, "expected": 50.0}}},
                 )
             html = (report_dir / "index.html").read_text(encoding="utf-8")
             self.assertIn("Segment &#x27;Checkout preview&#x27; matched", html)
+            self.assertIn("Visual Persona Gallery", html)
+            self.assertIn("openLightbox", html)
+            self.assertIn("Copy trace cmd", html)
+            self.assertIn("split-bar", html)
             self.assertIn("Environment Drift Matrix", html)
             self.assertIn("Codebase Flag Coverage", html)
             self.assertIn("Multivariate Split Audit", html)
@@ -192,7 +204,13 @@ class LiveIntegrationTests(unittest.TestCase):
             "reverted_patches": [],
             "skewed": False,
             "webhooks": [],
+            "notifications": [],
         }
+
+        @mock.post("/slack-hook")
+        def slack_hook():
+            state["notifications"].append(request.json)
+            return jsonify(ok=True)
 
         @mock.get("/health")
         def health():
@@ -372,6 +390,11 @@ class LiveIntegrationTests(unittest.TestCase):
                 "FLAGSMITH_ADMIN_TOKEN": "tok-admin",
             }
             with patch.dict(os.environ, env_patch):
+                # 2b. Doctor diagnostic command
+                doc_code, doc_checks = run_doctor(adv_cfg)
+                self.assertEqual(doc_code, 0)
+                self.assertTrue(any(c["name"] == "flagsmith" and c["status"] == "PASS" for c in doc_checks))
+
                 # Leak active -> fails with root-cause attribution + drift
                 res = execute_contract(
                     adv_cfg,
@@ -383,6 +406,9 @@ class LiveIntegrationTests(unittest.TestCase):
                     report_dir=tmp_path / "reports",
                 )
                 self.assertEqual(res["exit_code"], 1)
+                self.assertTrue((Path(res["report_folder"]) / "results.sarif").is_file())
+                results_json = json.loads((Path(res["report_folder"]) / "results.json").read_text(encoding="utf-8"))
+                self.assertGreaterEqual(len(results_json["previews"]), 4)
                 leak_rows = [r for r in res["rows"] if r["status"] == "ROLLOUT LEAK"]
                 self.assertEqual(len(leak_rows), 1)
                 self.assertIn("Checkout preview", leak_rows[0]["attribution"])
@@ -391,7 +417,7 @@ class LiveIntegrationTests(unittest.TestCase):
                 chaos_rows = [r for r in res["rows"] if r["check"].startswith("chaos:")]
                 self.assertTrue(chaos_rows and all(r["status"] == "PASS" for r in chaos_rows))
 
-                # 4. Live Webhook + Auto-Revert
+                # 4. Live Webhook + Auto-Revert + Slack notification + Manual Trigger
                 hook_app = create_webhook_app(
                     lambda: execute_contract(adv_cfg, report_dir=tmp_path / "hook-reports"),
                     report_dir=tmp_path / "hook-reports",
@@ -399,6 +425,7 @@ class LiveIntegrationTests(unittest.TestCase):
                     auto_revert=True,
                     api_url=api_url,
                     admin_token="tok-admin",
+                    notify_url=f"{api_url}/slack-hook",
                 )
                 hook_client = hook_app.test_client()
                 payload = json.dumps(
@@ -417,8 +444,14 @@ class LiveIntegrationTests(unittest.TestCase):
                 hook_json = hook_resp.get_json()
                 self.assertEqual(hook_json["verdict"], "BLOCKED")
                 self.assertTrue(hook_json["reverted"])
-                self.assertEqual(hook_client.get("/").status_code, 200)
-                self.assertEqual(len(hook_client.get("/api/events").get_json()), 1)
+                self.assertTrue(hook_json["notified"])
+                self.assertEqual(len(state["notifications"]), 1)
+                self.assertTrue(send_chat_notification(f"{api_url}/slack-hook", hook_json))
+                dash_html = hook_client.get("/").get_data(as_text=True)
+                self.assertIn("setInterval(loadEvents, 2000)", dash_html)
+                trig_resp = hook_client.post("/api/trigger")
+                self.assertEqual(trig_resp.status_code, 200)
+                self.assertEqual(len(hook_client.get("/api/events").get_json()), 2)
 
                 # After auto-revert switched rule to user_type, re-running --browser --intercept --chaos passes!
                 state["prod_enabled"] = False

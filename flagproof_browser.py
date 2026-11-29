@@ -106,20 +106,36 @@ def _configure_persona_context(context: Any, base: str, browser_cfg: Any, evalua
         _install_flag_interceptor(context, evaluated_flags)
 
 
-def _capture_failure_evidence(page: Any, context: Any, folder: Path, prefix: str, failed: list[dict[str, Any]]) -> None:
-    if not failed:
-        context.tracing.stop()
-        return
+def _capture_evidence(
+    page: Any,
+    context: Any,
+    folder: Path,
+    prefix: str,
+    failed: list[dict[str, Any]],
+    *,
+    persona: str,
+    mode: str,
+    previews: list[dict[str, str]] | None = None,
+) -> None:
     screenshot = f"{prefix}.png"
     trace = f"{prefix}.zip"
+    captured_png = False
     try:
         page.screenshot(path=folder / screenshot, timeout=5000)
+        captured_png = True
         for row in failed:
             row["evidence"].append(screenshot)
+    except Exception:
+        pass
     finally:
-        context.tracing.stop(path=folder / trace)
-        for row in failed:
-            row["evidence"].append(trace)
+        if failed:
+            context.tracing.stop(path=folder / trace)
+            for row in failed:
+                row["evidence"].append(trace)
+        else:
+            context.tracing.stop()
+    if previews is not None and captured_png:
+        previews.append({"persona": persona, "mode": mode, "status": "FAIL" if failed else "PASS", "image": screenshot})
 
 
 def check_page(
@@ -133,6 +149,7 @@ def check_page(
     base: str,
     evaluated_flags: dict[str, dict[str, Any]] | None = None,
     intercept: bool = False,
+    previews: list[dict[str, str]] | None = None,
 ) -> None:
     """Open a persona's target page in an isolated Chromium context and verify selector states."""
     from playwright.sync_api import Error, TimeoutError
@@ -156,7 +173,16 @@ def check_page(
                     record(rows, case.name, label, "FAIL", "Expected state did not appear within 3 seconds")
         except (Error, ValueError) as exc:
             record(rows, case.name, "browser", "ERROR", str(exc))
-        _capture_failure_evidence(page, context, folder, prefix, [r for r in rows[start:] if r["status"] != "PASS"])
+        _capture_evidence(
+            page,
+            context,
+            folder,
+            prefix,
+            [r for r in rows[start:] if r["status"] != "PASS"],
+            persona=case.name,
+            mode="browser",
+            previews=previews,
+        )
 
 
 def check_chaos(
@@ -166,6 +192,8 @@ def check_chaos(
     folder: Path,
     index: int,
     rows: list[dict[str, Any]],
+    *,
+    previews: list[dict[str, str]] | None = None,
 ) -> None:
     """Verify the target route degrades gracefully when Flagsmith returns HTTP 503."""
     from playwright.sync_api import Error, TimeoutError
@@ -199,7 +227,16 @@ def check_chaos(
                     record(rows, case.name, "chaos:fallback", "PASS", f"Survived Flagsmith 503 outage cleanly (HTTP {response.status})")
         except Error as exc:
             record(rows, case.name, "chaos:browser", "ERROR", str(exc))
-        _capture_failure_evidence(page, context, folder, prefix, [r for r in rows[start:] if r["status"] != "PASS"])
+        _capture_evidence(
+            page,
+            context,
+            folder,
+            prefix,
+            [r for r in rows[start:] if r["status"] != "PASS"],
+            persona=case.name,
+            mode="chaos",
+            previews=previews,
+        )
 
 
 def run_browser(
@@ -211,6 +248,7 @@ def run_browser(
     evaluated_by_case: dict[str, dict[str, dict[str, Any]]] | None = None,
     intercept: bool = False,
     chaos: bool = False,
+    previews: list[dict[str, str]] | None = None,
 ) -> None:
     """Execute browser contract checks (and optional chaos outage checks) across all browser cases."""
     try:
@@ -231,11 +269,22 @@ def run_browser(
                         qparam = getattr(case.browser, "persona_query_param", "persona")
                     url = target_url(base, case.browser.path, case.name, query_param=qparam)
                     flags = (evaluated_by_case or {}).get(case.name)
-                    check_page(browser, case, url, folder, index, rows, base=base, evaluated_flags=flags, intercept=use_intercept)
+                    check_page(
+                        browser,
+                        case,
+                        url,
+                        folder,
+                        index,
+                        rows,
+                        base=base,
+                        evaluated_flags=flags,
+                        intercept=use_intercept,
+                        previews=previews,
+                    )
                     if chaos or getattr(case, "chaos", None) is not None:
                         chaos_path = getattr(getattr(case, "chaos", None), "path", None) or case.browser.path
                         chaos_url = target_url(base, chaos_path, case.name, query_param=None if use_intercept else qparam)
-                        check_chaos(browser, case, chaos_url, folder, index, rows)
+                        check_chaos(browser, case, chaos_url, folder, index, rows, previews=previews)
                 except (Error, OSError, ValueError) as exc:
                     record(rows, case.name, "browser", "ERROR", str(exc))
             browser.close()
