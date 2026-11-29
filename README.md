@@ -16,9 +16,9 @@ flagproof run --config flagproof.yaml
 
 Validation works offline. To exercise the example against Flagsmith, create checkout_v2 disabled in your test environment, then enable it for a segment matching the user_type trait equal to beta. To demonstrate a leak, broaden the segment to include the regular shopper, then rerun. A missing flag fails even when the expectation is false.
 
-The CLI uses the Flagsmith SDK API with X-Environment-Key. It posts synthetic identities and traits to identities/ with transient evaluation and uses flags/ for anonymous requests. Both an instance root and an API URL ending in /api/v1/ are supported. The optional browser section records UI expectations for deliverable three. This release checks flag enabled states only.
+The CLI uses the Flagsmith SDK API with X-Environment-Key. It posts synthetic identities and traits to identities/ with transient evaluation and uses flags/ for anonymous requests. Both an instance root and an API URL ending in /api/v1/ are supported. Use `--browser` to also verify the visible checkout for each persona.
 
-Exit codes: 0 means all flag checks passed, 1 means an expectation failed, and 2 means invalid configuration or an evaluation error. An evaluation error takes precedence over a mismatch.
+Exit codes: 0 means all requested checks passed, 1 means an expectation failed, and 2 means invalid configuration or an evaluation error. An evaluation error takes precedence over a mismatch.
 
 ## Demo shop
 
@@ -36,3 +36,30 @@ python -m pip install -e ".[demo]"
 4. In the Flagsmith dashboard edit the segment condition to `user_type` equals string `beta`, replacing the country condition. Refresh regular-shopper checkout to see standard checkout with an order review step. Beta still sees express. Stop the shop with Ctrl+C and repeat `flagproof run` in the same shell. All three cases should pass.
 
 For a direct persona link use `/checkout?persona=regular-shopper`, `beta-shopper`, or `anonymous-visitor` as the persona value. The shop remembers the choice in a cookie and reads current Flagsmith decisions on each checkout request. Run `docker compose -p flagproof-demo -f flagsmith-compose.yml stop` to stop the demo infrastructure.
+
+
+## Verify the checkout in Chromium
+
+With the demo shop running and the two Flagsmith variables set in a second terminal, run:
+
+```powershell
+python -m pip install -e ".[demo,browser]"
+python -m playwright install chromium
+flagproof run --browser
+```
+
+Each persona gets a fresh browser context. FlagProof opens the contract path on `project.base_url`, passes the case name in the `persona` query parameter, and checks each selector for its expected visibility. Apps using this integration must map that parameter to the corresponding synthetic persona in their test environment. A hidden assertion accepts an absent element. An unsuccessful HTTP response is a runner error, including for hidden assertions.
+
+Open the printed `index.html` to inspect results. With the broad country rule, regular-shopper should show one flag leak and two UI failures. The evidence links open a screenshot and provide a trace ZIP. Run `python -m playwright show-trace <path-to-zip>` to inspect the trace locally. After tightening the segment, rerun the same command to see seven passing checks. Exit codes are 0 for success, 1 for mismatches, and 2 for setup or runtime errors.
+
+Each browser run writes HTML, `results.json` and `junit.xml` in its own directory under `flagproof-reports`. Use `--report-dir <directory>` to choose a different parent or generate reports for a flags-only run.
+
+## Continuous integration
+
+The FlagProof workflow runs the real checkout and Chromium against a local Flagsmith API fixture on pushes and pull requests. It verifies both the leaking and corrected rules, including the failure evidence. Run the same test locally after installing the browser and demo dependencies:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+For a live check, configure the GitHub repository variable `FLAGSMITH_API_URL` with a test instance reachable by the Actions runner, and the repository secret `FLAGSMITH_ENVIRONMENT_KEY` with its client SDK key. Once the workflow is on the default branch, open **Actions → FlagProof → Run workflow** and select the live option. The job starts the demo shop, propagates the verification exit code and uploads the report directory as the `flagproof-live` artifact, including on rollout failures.

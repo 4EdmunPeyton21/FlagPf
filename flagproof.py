@@ -2,6 +2,10 @@ import argparse
 import os
 import re
 import sys
+from datetime import datetime, timezone
+from tempfile import mkdtemp
+
+from flagproof_reports import record, write_reports
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -104,7 +108,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Check persona rollout expectations against Flagsmith")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("validate").add_argument("config", nargs="?", default="flagproof.yaml")
-    commands.add_parser("run").add_argument("--config", default="flagproof.yaml")
+    run = commands.add_parser("run")
+    run.add_argument("--browser", action="store_true", help="Verify browser assertions and save evidence")
+    run.add_argument("--report-dir", type=Path, help="Parent directory for per-run HTML, JSON and JUnit reports")
+    run.add_argument("--config", default="flagproof.yaml")
     args = parser.parse_args(argv)
     try:
         contract = Contract.model_validate(yaml.safe_load(Path(args.config).read_text(encoding="utf-8-sig")))
@@ -130,24 +137,50 @@ def main(argv=None):
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 
-    exit_code = 0
-    print("Checking Flagsmith flag expectations only.")
-    for case in contract.tests:
+    rows = []
+    folder = None
+    browser_cases = [case for case in contract.tests if case.browser]
+    try:
+        if args.browser or args.report_dir:
+            root = args.report_dir or Path("flagproof-reports")
+            root.mkdir(parents=True, exist_ok=True)
+            prefix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")
+            folder = Path(mkdtemp(dir=root, prefix=prefix))
+        for case in contract.tests:
+            try:
+                flags = evaluate(base, key, case)
+            except (requests.RequestException, ValueError) as exc:
+                detail = type(exc).__name__ if isinstance(exc, requests.RequestException) else str(exc)
+                record(rows, case.name, "Flagsmith", "ERROR", detail)
+                continue
+            for name, expected in case.flags.items():
+                actual = flags.get(name)
+                status = "PASS"
+                if actual != expected:
+                    status = "ROLLOUT LEAK" if actual is True else "FAIL"
+                detail = f"expected={expected} actual={actual if actual is not None else 'missing'}"
+                record(rows, case.name, name, status, detail)
+        if args.browser:
+            from flagproof_browser import run_browser
+            if not browser_cases:
+                record(rows, "runner", "browser", "ERROR", "No browser assertions in contract")
+            else:
+                app_url = setting(contract.project.base_url or "")
+                app = urlsplit(app_url)
+                if app.scheme not in {"http", "https"} or not app.hostname or app.username is not None or app.query or app.fragment:
+                    raise ValueError("project.base_url must be an HTTP(S) base URL for browser checks")
+                run_browser(browser_cases, app_url, folder, rows)
+    except (OSError, ValueError) as exc:
+        record(rows, "runner", "configuration", "ERROR", str(exc))
+    if folder:
         try:
-            flags = evaluate(base, key, case)
-        except (requests.RequestException, ValueError) as exc:
-            detail = type(exc).__name__ if isinstance(exc, requests.RequestException) else str(exc)
-            print(f"ERROR {case.name}: {detail}", file=sys.stderr)
-            exit_code = 2
-            continue
-        for name, expected in case.flags.items():
-            actual = flags.get(name)
-            status = "PASS"
-            if actual != expected:
-                status = "ROLLOUT LEAK" if actual is True else "FAIL"
-                exit_code = max(exit_code, 1)
-            print(f"{status}  {case.name}  {name}  expected={expected} actual={actual if actual is not None else 'missing'}")
-    return exit_code
+            write_reports(folder, contract.project.name, rows)
+        except OSError as exc:
+            print(f"Cannot write reports: {exc}", file=sys.stderr)
+            return 2
+    if any(row["status"] == "ERROR" for row in rows):
+        return 2
+    return int(any(row["status"] != "PASS" for row in rows))
 
 
 if __name__ == "__main__":
